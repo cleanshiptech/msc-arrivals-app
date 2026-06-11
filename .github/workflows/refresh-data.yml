@@ -1,0 +1,44 @@
+name: refresh-arrivals
+on:
+  schedule: [{cron: "0 18 * * *"}]   # daily ~02:00 SGT (UTC+8)
+  workflow_dispatch:                 # manual "Run workflow" button
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4            # code lives on the default branch
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install requests pandas
+
+      - name: Scrape MSC proforma schedule -> hub_arrivals.csv
+        env:
+          # Optional: set repo secret MSC_COOKIE to a browser Cookie header if
+          # Akamai blocks the runner's auto-priming. Empty -> auto-prime.
+          MSC_COOKIE: ${{ secrets.MSC_COOKIE }}
+        run: |
+          python hub_arrivals.py --origins-file candidate_ports.csv --months 3 \
+            --cookie "$MSC_COOKIE"
+          test -s hub_arrivals.csv   # fail the run if no CSV was produced
+
+      - name: Publish CSV to the data branch
+        run: |
+          git config user.name "arrivals-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git fetch origin data || true
+          if git show-ref --verify --quiet refs/remotes/origin/data; then
+            git worktree add ../pub data
+          else
+            git worktree add -b data ../pub; (cd ../pub && git rm -rfq . || true)
+          fi
+          mkdir -p ../pub/data
+          cp hub_arrivals.csv ../pub/data/hub_arrivals.csv
+          cd ../pub
+          git add data/hub_arrivals.csv
+          if git commit -m "data: arrivals $(date -u +%Y-%m-%dT%H:%MZ)"; then
+            git push origin HEAD:data
+          else
+            echo "No change in arrivals; nothing to publish."
+          fi
